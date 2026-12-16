@@ -17,7 +17,7 @@ This article applies if your stack's template has a parameter named `CustomerMan
 ## What changes
 
 - **A bucket needs a stack update before you can add it to Quilt.** Its name goes into `CustomerManagedIamBuckets` first.
-- **Removing a bucket from Quilt does not revoke the stack's access to it.** Removing it from the parameter does.
+- **Removing a bucket from Quilt does not revoke the stack's access to it.** Removing it from the parameter revokes access to its objects.
 - **Roles and policies stay in the catalog.** You create and edit them in **Admin → Users and roles** as before, within the limit on [buckets per role](#limits).
 - **Taking a bucket away from a role can take up to an hour to reach its users**, because sessions they already have keep their permissions until they expire.
 - **Users of roles created in Quilt query package metadata in the [stack-wide package tables](https://docs.quilt.bio/quilt-platform/advanced/iceberg-tables#stack-wide-package-tables).** They can no longer query the per-bucket tables and views, such as `<bucket>_package_entry` or `<bucket>_objects-view`.
@@ -26,10 +26,10 @@ The principal that updates your stack still has to be allowed to write IAM, as f
 
 ## Turn it on
 
-1. In **Admin → Buckets**, write down every bucket. In **Admin → Users and roles**, write down the ARN of every role whose source is **Custom** and whose ARN is in another AWS account.
+1. In **Admin → Buckets**, write down every bucket. In **Admin → Users and roles**, write down the ARN of every role whose source is **Custom** and whose ARN is in another AWS account. If a role whose source is **Quilt** has more buckets than the [limit](#limits), contact Quilt support before the update: its users would lose access to all of its buckets.
 2. From now until the update has finished, do not add or remove buckets or edit roles and policies in Quilt.
 3. Update the stack to the template that has the mode, and set both parameters in the same update:
-   - `CustomerManagedIamBuckets`: the bucket names from step 1 and any bucket you want to add next, separated by commas, with no spaces. Quilt's built-in roles, `ReadQuiltBucket` and `ReadWriteQuiltBucket`, reach every bucket in this list, even one not added to Quilt, so list only buckets meant for Quilt. The parameter takes lowercase letters, digits, dots and hyphens; for an older bucket with capital letters or underscores in its name, contact Quilt support first.
+   - `CustomerManagedIamBuckets`: the bucket names from step 1 and any bucket you want to add next, separated by commas, with no spaces. Quilt's built-in roles, `ReadQuiltBucket` and `ReadWriteQuiltBucket`, reach every bucket in this list, even one not added to Quilt, so list only buckets meant for Quilt, within the [limit on the list](#limits). The parameter takes lowercase letters, digits, dots and hyphens; for an older bucket with capital letters or underscores in its name, contact Quilt support first.
    - `CustomerManagedIamCrossAccountRoleArns`: the role ARNs from step 1, in the same format. Leave it empty if there are none.
 
    In Terraform, set them in the module's `parameters`, then run `terraform apply`.
@@ -38,7 +38,7 @@ The principal that updates your stack still has to be allowed to write IAM, as f
 
 **A bucket you leave out of the list stops working in Quilt for everyone**, and `CustomerManagedIamBuckets` is empty by default. To fix it, add the bucket to the parameter and update the stack again.
 
-**If this first update fails and rolls back**, the buckets already in Quilt can stop working, because Quilt is not allowed to restore the old policies. Fix the cause and run the update again, or contact Quilt support.
+**If this first update fails and rolls back**, the buckets already in Quilt and the roles from other AWS accounts can stop working, because Quilt is not allowed to restore the old policies. Contact Quilt support before you run the update again.
 
 ## Check the update
 
@@ -51,14 +51,14 @@ aws ecs list-tasks --cluster <stack-name> --region <region> \
   --family <stack-name>-registry-reconcile --desired-status STOPPED
 ```
 
-If the list is empty, the task is still running (look for it with `--desired-status RUNNING`) or stopped too long ago. Read its exit code, which should be `0`:
+If the list is empty, the task is still running (look for it with `--desired-status RUNNING`) or stopped too long ago. Every update that changes one of the two parameters starts a new task, so if several are listed, use the one that started after this update. Read its start time and exit code, which should be `0`:
 
 ```bash
 aws ecs describe-tasks --cluster <stack-name> --region <region> --tasks <task-arn> \
-  --query 'tasks[].containers[].[name,exitCode]' --output text
+  --query 'tasks[].[startedAt,containers[0].exitCode]' --output text
 ```
 
-Then look for anything your parameters leave out. Set `--since` to reach back to the start of the stack update:
+Then look for anything your parameters leave out. This command needs AWS CLI version 2. Set `--since` to reach back to the start of the stack update:
 
 ```bash
 aws logs tail <stack-name> --region <region> --since 3h \
@@ -66,7 +66,7 @@ aws logs tail <stack-name> --region <region> --since 3h \
   --filter-pattern '?"Quilt cannot" ?"needs session policies"'
 ```
 
-If the task has finished and that period covers its whole run, no output means that nothing is left out. Otherwise:
+If the exit code is `0` and that period covers the task's whole run, no output means that nothing is left out. Otherwise:
 
 | The log says | What to do |
 | --- | --- |
@@ -87,7 +87,7 @@ If Quilt answers `Bucket <name> is not in this stack's CustomerManagedIamBuckets
 ## Remove a bucket
 
 1. Remove the bucket in **Admin → Buckets**. Quilt stops showing and indexing it, but the built-in roles and Quilt's own services can still reach it.
-2. Remove its name from `CustomerManagedIamBuckets` and update the stack. This revokes the access.
+2. Remove its name from `CustomerManagedIamBuckets` and update the stack. This revokes access to its objects. Quilt's services can still list the bucket and set its event notifications, as they can for any bucket in the stack's account.
 
 Keep this order: a bucket that is still in Quilt but not in the list shows errors to its users.
 
@@ -105,4 +105,4 @@ After you delete such a role in Quilt, remove its ARN from the parameter too: un
 
 ## Turn it off
 
-Contact Quilt support first. Going back to a template without the mode needs IAM writes allowed for Quilt again, and a maintenance window: buckets, and roles created while the mode was on, do not work until the `registry_reconcile` task has run.
+Contact Quilt support first. Going back to a template without the mode needs IAM writes allowed for Quilt again, and a maintenance window: buckets, roles from other AWS accounts, and roles created while the mode was on do not work until the `registry_reconcile` task has run.
